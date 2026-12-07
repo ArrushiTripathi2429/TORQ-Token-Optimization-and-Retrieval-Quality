@@ -1,0 +1,140 @@
+"""
+src/metrics_tracker.py
+
+Runs the experiment that produces TORQ's headline result: the same
+queries through the graph at several token budgets, plus a BASELINE
+run with an effectively unlimited budget (so compression never fires).
+Without the baseline, the budgeted numbers prove nothing.
+
+Writes:
+    results/cost_analysis.csv
+    results/latency_comparison.json
+    results/quality_metrics.json
+
+Run from project root:
+    python -m src.metrics_tracker --queries data/sample_queries.txt --budgets 1000 2000 4000
+
+sample_queries.txt: one query per line.
+"""
+
+import argparse
+import csv
+import json
+import time
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from src.config import RESULTS_DIR, RECURSION_LIMIT, DEFAULT_MAX_RETRIES
+from src.graph.build_graph import app
+from src.graph.state import get_initial_state
+
+BASELINE_BUDGET = 10**9  # effectively unlimited -> compression never triggers
+
+# ASSUMPTION: rough placeholder price per 1M input tokens. Check Groq's
+# current pricing page and update before quoting any cost figure.
+PRICE_PER_1M_INPUT_TOKENS = 0.59
+
+
+def run_once(query: str, budget: int) -> dict:
+    state = get_initial_state(query=query, token_budget=budget, max_retries=DEFAULT_MAX_RETRIES)
+    start = time.perf_counter()
+    result = app.invoke(state, config={"recursion_limit": RECURSION_LIMIT})
+    latency = time.perf_counter() - start
+
+    # Last record = final attempt (metrics_log accumulates across retries)
+    m = result["metrics_log"][-1]
+    return {
+        "query": query,
+        "budget": "baseline" if budget == BASELINE_BUDGET else budget,
+        "tokens_used": m["tokens_after_budgeting"],
+        "tokens_available": m["tokens_before_budgeting"],
+        "compression_ratio": m["compression_ratio"],
+        "chunks_used": m["chunks_used"],
+        "retry_count": m["retry_count"],
+        "quality_score": m["quality_score"],
+        "latency_sec": round(latency, 3),
+        "est_cost_usd": round(m["tokens_after_budgeting"] / 1_000_000 * PRICE_PER_1M_INPUT_TOKENS, 6),
+        "answer": result["answer"],
+    }
+
+
+def summarize(rows: list) -> dict:
+    """Averages per budget setting."""
+    by_budget = {}
+    for r in rows:
+        by_budget.setdefault(str(r["budget"]), []).append(r)
+
+    summary = {}
+    for budget, rs in by_budget.items():
+        n = len(rs)
+        summary[budget] = {
+            "n_queries": n,
+            "avg_tokens_used": round(sum(r["tokens_used"] for r in rs) / n, 1),
+            "avg_est_cost_usd": round(sum(r["est_cost_usd"] for r in rs) / n, 6),
+            "avg_latency_sec": round(sum(r["latency_sec"] for r in rs) / n, 3),
+            "avg_quality": round(sum(r["quality_score"] for r in rs) / n, 3),
+            "avg_retries": round(sum(r["retry_count"] for r in rs) / n, 2),
+        }
+
+    # Relative to baseline, if present: the "saves X% tokens at Y% quality" line
+    base = summary.get("baseline")
+    if base:
+        for budget, s in summary.items():
+            if budget == "baseline":
+                continue
+            s["token_savings_pct"] = round(100 * (1 - s["avg_tokens_used"] / base["avg_tokens_used"]), 1) \
+                if base["avg_tokens_used"] else 0.0
+            s["quality_retention_pct"] = round(100 * s["avg_quality"] / base["avg_quality"], 1) \
+                if base["avg_quality"] else 0.0
+    return summary
+
+
+def main(queries_path: str, budgets: list):
+    queries = [q.strip() for q in Path(queries_path).read_text(encoding="utf-8").splitlines() if q.strip()]
+    settings = [BASELINE_BUDGET] + budgets
+    rows = []
+
+    for q in queries:
+        for b in settings:
+            print(f"\n>>> budget={b if b != BASELINE_BUDGET else 'baseline'} | {q[:70]}")
+            try:
+                rows.append(run_once(q, b))
+            except Exception as e:  # keep the experiment going if one run fails (e.g. rate limit)
+                print(f"    FAILED: {e}")
+
+    out = Path(RESULTS_DIR)
+    (out / "sample_outputs").mkdir(parents=True, exist_ok=True)
+
+    # cost_analysis.csv — per-run rows
+    csv_rows = [{k: v for k, v in r.items() if k != "answer"} for r in rows]
+    if csv_rows:
+        with open(out / "cost_analysis.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+            w.writeheader()
+            w.writerows(csv_rows)
+
+    summary = summarize(rows)
+
+    with open(out / "latency_comparison.json", "w", encoding="utf-8") as f:
+        json.dump({b: {"avg_latency_sec": s["avg_latency_sec"]} for b, s in summary.items()}, f, indent=2)
+
+    with open(out / "quality_metrics.json", "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+
+    # Keep full answers for manual inspection
+    with open(out / "sample_outputs" / "answers.json", "w", encoding="utf-8") as f:
+        json.dump(rows, f, indent=2, ensure_ascii=False)
+
+    print("\n=== SUMMARY ===")
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--queries", required=True, help="Text file, one query per line")
+    p.add_argument("--budgets", type=int, nargs="+", default=[1000, 2000, 4000])
+    args = p.parse_args()
+    main(args.queries, args.budgets)
