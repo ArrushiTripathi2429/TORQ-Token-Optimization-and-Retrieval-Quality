@@ -1,1 +1,15 @@
+# Runtime dependencies (what the deployed Streamlit app needs).
+# Ingestion-only packages (OCR, PDF parsing, text splitter) are in requirements-ingest.txt
+# so the deployed build stays small.
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+sentence-transformers>=3.0.0
+faiss-cpu>=1.8.0
+langgraph>=0.2.0
+tiktoken>=0.7.0
 groq>=0.11.0
+python-dotenv>=1.0.0
+numpy>=1.26.0
+pandas>=2.2.0
+streamlit>=1.40.0   # pin to your exact version: run `pip show streamlit`, then write streamlit==X.Y.Z

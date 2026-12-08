@@ -44,12 +44,18 @@ def run_query(query: str, token_budget: int = 2000, max_retries: int = 2, stream
     if stream:
         # Streams state after every node — useful for demo.ipynb to
         # show the pipeline working step by step instead of a black box.
-        final_state = None
+        # app.stream() yields only each node's UPDATE ({node_name: {changed fields}}),
+        # not the full state, so merge updates ourselves. metrics_log has an
+        # append reducer in the graph, so extend it instead of overwriting.
+        result = dict(initial_state)
         for step_output in app.stream(initial_state, config=config):
-            node_name = list(step_output.keys())[0]
-            print(f"--- Node completed: {node_name} ---")
-            final_state = step_output[node_name]
-        result = final_state
+            for node_name, update in step_output.items():
+                print(f"--- Node completed: {node_name} ---")
+                for key, value in update.items():
+                    if key == "metrics_log":
+                        result[key] = result.get(key, []) + value
+                    else:
+                        result[key] = value
     else:
         result = app.invoke(initial_state, config=config)
 

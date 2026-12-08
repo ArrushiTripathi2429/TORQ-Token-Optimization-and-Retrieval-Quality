@@ -1,0 +1,10 @@
+.env
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+# Raw PDFs and intermediate files are rebuildable; the FAISS index in data/index/ IS committed (the app needs it).
+data/parsed/
+data/chunks/
