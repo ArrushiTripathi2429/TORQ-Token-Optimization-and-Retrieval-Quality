@@ -1,14 +1,9 @@
 """
 src/ingestion/loader.py
 
-Stage 0, Step 1 of TORQ pipeline: PDF -> raw text extraction.
-
-Handles two cases:
-1. Text-based PDFs (normal, fast path) -> PyMuPDF extracts text directly
-2. Scanned/image-based PDFs (like PMGSY docs) -> OCR fallback via pytesseract
-
-This is the first stage of the ingestion pipeline:
-    loader.py -> chunker.py -> embed_and_index.py
+Stage 0, Step 1 of TORQ pipeline: PDF -> raw text, using PyMuPDF only.
+No OCR: PDFs must have a real text layer (you can select/copy text in
+them). A PDF without one is skipped with a clear message.
 
 Run standalone:
     python -m src.ingestion.loader --input data/raw/ --output data/parsed/
@@ -19,75 +14,38 @@ import json
 import argparse
 from pathlib import Path
 
-import fitz  # PyMuPDF
-from pdf2image import convert_from_path
-import pytesseract
+import pymupdf  # PyMuPDF
+
+# A real text page has hundreds of characters. Below this average the
+# PDF is almost certainly image-only (scanned).
+MIN_CHARS_PER_PAGE = 50
 
 
-def extract_text_direct(pdf_path: str) -> str:
-    """Try direct text extraction first (fast, works for non-scanned PDFs)."""
-    doc = fitz.open(pdf_path)
-    text = ""
-    for page in doc:
-        text += page.get_text()
+def extract_text(pdf_path: str):
+    """Returns (text, page_count) using the PDF's own text layer."""
+    doc = pymupdf.open(pdf_path)
+    pages = [page.get_text() for page in doc]
     doc.close()
-    return text.strip()
-
-
-def extract_text_ocr(pdf_path: str, dpi: int = 300) -> str:
-    """
-    Fallback for scanned/image-based PDFs.
-    Converts each page to an image, then runs OCR on it.
-    Slower — only use when direct extraction returns near-empty text.
-    """
-    images = convert_from_path(pdf_path, dpi=dpi)
-    text = ""
-    for i, img in enumerate(images):
-        page_text = pytesseract.image_to_string(img, lang="eng")
-        text += f"\n--- Page {i + 1} ---\n{page_text}"
-    return text.strip()
-
-
-def is_likely_scanned(extracted_text: str, min_chars_per_page: int = 50) -> bool:
-    """
-    Heuristic: if direct extraction returns very little text,
-    the PDF is probably scanned/image-based and needs OCR.
-    """
-    return len(extracted_text.strip()) < min_chars_per_page
+    return "\n".join(pages).strip(), len(pages)
 
 
 def load_pdf(pdf_path: str) -> dict:
-    """
-    Load and extract text from a single PDF, auto-detecting whether it needs OCR.
-    Returns a dict with the extracted text and metadata about the method used.
-    """
     filename = os.path.basename(pdf_path)
     print(f"Loading: {filename}")
 
-    text = extract_text_direct(pdf_path)
-    method = "direct"
-
-    if is_likely_scanned(text):
-        print(f"  -> Looks scanned, falling back to OCR (slower)...")
-        text = extract_text_ocr(pdf_path)
-        method = "ocr"
+    text, page_count = extract_text(pdf_path)
+    has_text = len(text) >= MIN_CHARS_PER_PAGE * max(page_count, 1)
 
     return {
         "filename": filename,
         "text": text,
+        "page_count": page_count,
         "char_count": len(text),
-        "extraction_method": method,
+        "has_text_layer": has_text,
     }
 
 
 def load_all_pdfs(input_dir: str, output_dir: str) -> list:
-    """
-    Process every PDF in input_dir, save extracted text + metadata to output_dir.
-    Also builds a single parse_metadata.json summarizing the batch.
-
-    Returns the list of metadata dicts (also used by chunker.py if chaining
-    directly in a pipeline script instead of via saved files).
-    """
     input_path = Path(input_dir)
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
@@ -96,46 +54,47 @@ def load_all_pdfs(input_dir: str, output_dir: str) -> list:
     print(f"Found {len(pdf_files)} PDFs in {input_dir}\n")
 
     all_metadata = []
+    parsed_count = 0
 
     for pdf_file in pdf_files:
         try:
             result = load_pdf(str(pdf_file))
 
-            # Save extracted text as a .txt file, same name as PDF
+            if not result["has_text_layer"]:
+                print(f"  SKIPPED: only {result['char_count']} chars in {result['page_count']} pages "
+                      f"- looks like a scanned/image-only PDF. Use a PDF with selectable text.")
+                all_metadata.append({"source_pdf": result["filename"], "error": "no text layer"})
+                continue
+
             out_txt_path = output_path / f"{pdf_file.stem}.txt"
             with open(out_txt_path, "w", encoding="utf-8") as f:
                 f.write(result["text"])
 
+            print(f"  OK: {result['page_count']} pages, {result['char_count']} chars")
+            parsed_count += 1
             all_metadata.append({
                 "source_pdf": result["filename"],
                 "parsed_txt": out_txt_path.name,
+                "page_count": result["page_count"],
                 "char_count": result["char_count"],
-                "extraction_method": result["extraction_method"],
             })
 
         except Exception as e:
             print(f"  ERROR loading {pdf_file.name}: {e}")
-            all_metadata.append({
-                "source_pdf": pdf_file.name,
-                "error": str(e),
-            })
+            all_metadata.append({"source_pdf": pdf_file.name, "error": str(e)})
 
-    # Save batch metadata — useful later for debugging which docs used OCR
-    # (OCR'd docs tend to have noisier text, worth tracking for quality analysis)
     metadata_path = output_path / "parse_metadata.json"
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(all_metadata, f, indent=2, ensure_ascii=False)
 
-    print(f"\nDone. Parsed text saved to: {output_dir}")
-    print(f"Metadata saved to: {metadata_path}")
-
+    print(f"\nDone. Parsed {parsed_count}/{len(pdf_files)} PDFs into {output_dir}")
     return all_metadata
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Load and extract text from policy PDFs")
-    parser.add_argument("--input", type=str, required=True, help="Folder containing raw PDFs (e.g. data/raw/)")
-    parser.add_argument("--output", type=str, required=True, help="Folder to save extracted text (e.g. data/parsed/)")
+    parser = argparse.ArgumentParser(description="Extract text from policy PDFs (no OCR)")
+    parser.add_argument("--input", type=str, required=True, help="Folder with raw PDFs (e.g. data/raw/)")
+    parser.add_argument("--output", type=str, required=True, help="Folder for extracted text (e.g. data/parsed/)")
     args = parser.parse_args()
 
     load_all_pdfs(args.input, args.output)

@@ -25,7 +25,7 @@ from src.graph.state import RAGState
 # Cheap/fast model for judging — deliberately NOT the same (larger,
 # more expensive) model used for reasoning_node, to keep the
 # quality-check cost low even across multiple retries.
-JUDGE_MODEL_NAME = "llama-3.1-8b-instant"
+JUDGE_MODEL_NAME = os.environ.get("JUDGE_MODEL", "openai/gpt-oss-20b")
 
 _judge_client = None
 

@@ -1,4 +1,4 @@
-"""
+﻿"""
 src/ingestion/chunker.py
 
 Stage 0, Step 2 of TORQ pipeline: parsed text -> chunks.
@@ -19,12 +19,12 @@ import json
 import argparse
 from pathlib import Path
 
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Defaults — move to src/config.py once that file exists, so budget
 # experiments and chunk-size experiments live in one place.
-DEFAULT_CHUNK_SIZE = 500       # tokens (approx, since splitter counts chars by default)
-DEFAULT_CHUNK_OVERLAP = 50
+DEFAULT_CHUNK_SIZE = 2000      # CHARACTERS (~500 tokens), so top-k retrieval actually exceeds the token budgets we test
+DEFAULT_CHUNK_OVERLAP = 200
 DEFAULT_SEPARATORS = ["\n\n", "\n", ". ", " ", ""]
 
 

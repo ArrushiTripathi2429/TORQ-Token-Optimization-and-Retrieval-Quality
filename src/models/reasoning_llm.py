@@ -19,7 +19,7 @@ from groq import Groq
 # llama-3.3-70b-versatile is Groq's larger, more capable model —
 # appropriate for the main reasoning step. See quality_eval_node.py
 # for the cheaper model used for judging, kept deliberately separate.
-REASONING_MODEL_NAME = "llama-3.3-70b-versatile"
+REASONING_MODEL_NAME = os.environ.get("REASONING_MODEL", "openai/gpt-oss-120b")
 
 _client = None
 
