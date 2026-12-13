@@ -1,0 +1,8 @@
+# Only needed to build the index locally (loader.py, chunker.py), NOT for the deployed app.
+# Install with: pip install -r requirements.txt -r requirements-ingest.txt
+# Also needs system binaries: Tesseract OCR and Poppler (for pdf2image).
+langchain-text-splitters>=0.3.0
+pytesseract>=0.3.10
+pdf2image>=1.17.0
+pymupdf>=1.24.0
+pytest>=8.0.0
