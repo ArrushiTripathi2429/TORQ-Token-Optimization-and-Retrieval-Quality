@@ -1,12 +1,11 @@
-[server]
-# Stops Streamlit's file watcher from scanning every transformers submodule
-# (that scan prints the endless "No module named 'torchvision'" noise).
-# Trade-off: edits to .py files no longer auto-reload; press "R" in the browser or restart.
-fileWatcherType = "none"
-
+# Save as .streamlit/config.toml in your project root
 [theme]
 base = "dark"
-primaryColor = "#E8913A"
-backgroundColor = "#14110F"
-secondaryBackgroundColor = "#1D1915"
-textColor = "#EDE6DA"
+primaryColor = "#6C7BFF"
+backgroundColor = "#0F1423"
+secondaryBackgroundColor = "#182036"
+textColor = "#EAEEF7"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"
